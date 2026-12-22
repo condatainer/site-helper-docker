@@ -1,0 +1,11 @@
+[Unit]
+Description=CondaTainer demo login check
+After=network.target systemd-tmpfiles-setup.service
+
+[Service]
+User=www-data
+ExecStart=/usr/local/sbin/cnt-auth
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

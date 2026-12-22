@@ -1,0 +1,11 @@
+[Unit]
+Description=Choose the certificate nginx uses
+Before=nginx.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/cnt-cert
+
+[Install]
+WantedBy=multi-user.target

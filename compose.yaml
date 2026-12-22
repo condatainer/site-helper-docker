@@ -1,0 +1,25 @@
+# One host that plays the site server: nginx front, login check, and one
+# worker per user. systemd runs as PID 1, so the container is privileged.
+# For a demo only.
+services:
+  cnt:
+    build:
+      context: .
+      args:
+        CNT_USERS: ${CNT_USERS:-alice bob carol}
+    image: cnt-site-helper-docker
+    hostname: cnt
+    privileged: true
+    tmpfs:
+      - /run
+      - /run/lock
+      - /tmp
+    ports:
+      - "8443:443"
+    volumes:
+      - homes:/home
+      # cert/cert.pem and cert/key.pem replace the built-in certificate.
+      - ./cert:/etc/cnt-cert:ro
+
+volumes:
+  homes:

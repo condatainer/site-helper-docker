@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# cnt-mode systemd|sudo|status|apply
+#   systemd  systemd starts each user's worker on the first connection.
+#   sudo     the login check starts it with the sudo launcher.
+#   apply    set up the saved mode, run at boot.
+set -euo pipefail
+
+MODE_FILE=/etc/cnt-demo/mode
+SOCK_DIR=/run/condatainer
+
+users() { cut -d: -f1 /etc/cnt-demo/users; }
+
+# Stop every worker of a user, however it was started, and remove its socket.
+clear_user() {
+  local u=$1
+  systemctl stop "condatainer@$u.service" "condatainer@$u.socket" 2>/dev/null || true
+  pkill -TERM -u "$u" -f 'condatainer server worker' || true
+  for _ in $(seq 50); do
+    pgrep -u "$u" -f 'condatainer server worker' >/dev/null || break
+    sleep 0.2
+  done
+  rm -f "${SOCK_DIR:?}/${u:?}/server.sock"
+}
+
+apply() {
+  case "$1" in
+    systemd)
+      for u in $(users); do
+        clear_user "$u"
+        systemctl enable --now "condatainer@$u.socket"
+      done ;;
+    sudo)
+      for u in $(users); do
+        systemctl disable "condatainer@$u.socket" 2>/dev/null || true
+        clear_user "$u"
+      done ;;
+  esac
+}
+
+case "${1:-status}" in
+  systemd|sudo)
+    echo "$1" > "$MODE_FILE"
+    apply "$1"
+    echo "mode: $1" ;;
+  apply)
+    apply "$(cat "$MODE_FILE")" ;;
+  status)
+    echo "mode: $(cat "$MODE_FILE")"
+    for u in $(users); do
+      if pgrep -u "$u" -f 'condatainer server worker' >/dev/null; then
+        echo "  $u: worker running"
+      else
+        echo "  $u: no worker"
+      fi
+    done ;;
+  *)
+    echo "usage: cnt-mode systemd|sudo|status" >&2
+    exit 2 ;;
+esac

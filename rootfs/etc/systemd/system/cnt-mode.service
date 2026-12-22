@@ -1,0 +1,12 @@
+[Unit]
+Description=Apply the saved CondaTainer starter mode
+After=systemd-tmpfiles-setup.service
+Before=nginx.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/cnt-mode apply
+
+[Install]
+WantedBy=multi-user.target

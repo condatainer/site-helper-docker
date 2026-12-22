@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""Demo login for the nginx front.
+
+  /login    the sign-in form. A good password sets the cnt_session cookie.
+  /logout   clears the cookie.
+  /auth     the check nginx asks for each request: 200 with X-Auth-User, or 401.
+
+Passwords are in /etc/cnt-demo/users. In sudo mode /auth also starts the
+user's worker when no socket answers.
+"""
+import hashlib
+import hmac
+import html
+import os
+import socket
+import subprocess
+import sys
+import time
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, quote, urlsplit
+
+USERS = "/etc/cnt-demo/users"
+MODE = "/etc/cnt-demo/mode"
+SOCK_DIR = "/run/condatainer"
+CNT = "/opt/condatainer/bin/condatainer"
+COOKIE = "cnt_session"
+LIFETIME = 8 * 3600
+LOGIN = "/_cnt-login/login"
+SECRET = os.urandom(32)  # a restart signs everyone out
+
+PAGE = """<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CondaTainer sign in</title>
+<style>
+  body { font: 16px system-ui, sans-serif; background: #f3f4f6; display: grid;
+         place-items: center; min-height: 100vh; margin: 0; }
+  form { background: #fff; padding: 2rem; border-radius: 8px; width: 18rem;
+         box-shadow: 0 1px 4px #0003; }
+  h1 { font-size: 1.2rem; margin: 0 0 1rem; }
+  input { width: 100%; box-sizing: border-box; padding: .5rem; margin: .25rem 0 .75rem; }
+  button { width: 100%; padding: .6rem; cursor: pointer; }
+  .err { color: #b00020; margin: 0 0 .75rem; }
+</style>
+<form method="post" action="login">
+  <h1>CondaTainer</h1>
+  @ERROR@
+  <label>User<input name="user" autofocus autocomplete="username"></label>
+  <label>Password<input name="password" type="password" autocomplete="current-password"></label>
+  <input type="hidden" name="rd" value="@RD@">
+  <button>Sign in</button>
+</form>
+"""
+
+
+def load_users():
+    with open(USERS) as f:
+        return dict(line.rstrip("\n").split(":", 1) for line in f if ":" in line)
+
+
+def sign(text):
+    return hmac.new(SECRET, text.encode(), hashlib.sha256).hexdigest()
+
+
+def make_token(user):
+    body = f"{user}.{int(time.time()) + LIFETIME}"
+    return f"{body}.{sign(body)}"
+
+
+def token_user(token):
+    body, _, sig = token.rpartition(".")
+    user, _, expiry = body.partition(".")
+    if not hmac.compare_digest(sig, sign(body)) or not expiry.isdigit():
+        return None
+    return user if int(expiry) > time.time() else None
+
+
+def safe_rd(rd):
+    # Only a path on this site, never another host.
+    return rd if rd.startswith("/") and not rd.startswith("//") else "/"
+
+
+def answers(path):
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(2)
+    try:
+        s.connect(path)
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def send(self, code, body=b"", headers=()):
+        self.send_response(code)
+        for k, v in headers:
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def form(self, rd, error="", code=200):
+        err = f'<p class="err">{html.escape(error)}</p>' if error else ""
+        page = PAGE.replace("@ERROR@", err).replace("@RD@", html.escape(rd, quote=True))
+        self.send(code, page.encode(), [("Content-Type", "text/html; charset=utf-8")])
+
+    def cookie_header(self, value, max_age):
+        return ("Set-Cookie",
+                f"{COOKIE}={value}; Path=/; Max-Age={max_age}; HttpOnly; Secure; SameSite=Lax")
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        if url.path == "/auth":
+            return self.auth()
+        if url.path == "/login":
+            rd = parse_qs(url.query).get("rd", ["/"])[0]
+            return self.form(safe_rd(rd))
+        if url.path == "/logout":
+            return self.send(302, headers=[("Location", LOGIN), self.cookie_header("", 0)])
+        self.send(404)
+
+    def do_POST(self):
+        if urlsplit(self.path).path != "/login":
+            return self.send(404)
+        size = int(self.headers.get("Content-Length") or 0)
+        data = parse_qs(self.rfile.read(min(size, 4096)).decode(errors="replace"))
+        user = data.get("user", [""])[0]
+        password = data.get("password", [""])[0]
+        rd = safe_rd(data.get("rd", ["/"])[0])
+        known = load_users().get(user)
+        if known is None or not hmac.compare_digest(known, password):
+            return self.form(rd, "Wrong user or password.", 401)
+        self.send(302, headers=[("Location", rd), self.cookie_header(make_token(user), LIFETIME)])
+
+    def auth(self):
+        cookies = SimpleCookie(self.headers.get("Cookie", ""))
+        morsel = cookies.get(COOKIE)
+        user = token_user(morsel.value) if morsel else None
+        if user is None or user not in load_users():
+            return self.send(401)
+        with open(MODE) as f:
+            mode = f.read().strip()
+        if mode == "sudo" and not answers(f"{SOCK_DIR}/{user}/server.sock"):
+            r = subprocess.run(
+                ["sudo", "-n", "-u", user, CNT, "server", "launch", SOCK_DIR],
+                capture_output=True, text=True, timeout=120,
+            )
+            if r.returncode != 0:
+                print(f"launch for {user} failed: {r.stderr.strip()}", file=sys.stderr)
+                return self.send(502)
+        self.send(200, headers=[("X-Auth-User", user)])
+
+    def log_message(self, fmt, *args):
+        print(fmt % args, file=sys.stderr)
+
+
+ThreadingHTTPServer(("127.0.0.1", 4180), Handler).serve_forever()

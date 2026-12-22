@@ -1,0 +1,3 @@
+# The front's account may run one command, as the members of cnt-users only.
+Defaults:www-data always_set_home
+www-data ALL=(%cnt-users) NOPASSWD: /opt/condatainer/bin/condatainer server launch /run/condatainer

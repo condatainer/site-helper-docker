@@ -1,0 +1,9 @@
+[Unit]
+Description=CondaTainer dashboard of %i
+Requires=condatainer@%i.socket
+After=condatainer@%i.socket
+
+[Service]
+User=%i
+Environment=CNT_ROOT=/opt/condatainer
+ExecStart=/opt/condatainer/bin/condatainer server worker

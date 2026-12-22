@@ -1,0 +1,14 @@
+#!/bin/sh
+# Point /run/cnt-cert.pem and /run/cnt-key.pem at the certificate nginx uses:
+# the pair in /etc/cnt-cert if both files are there, else the built-in one.
+set -eu
+dir=/etc/cnt-cert
+if [ -s "$dir/cert.pem" ] && [ -s "$dir/key.pem" ]; then
+  cert=$dir/cert.pem key=$dir/key.pem
+  echo "cnt-cert: using $dir"
+else
+  cert=/etc/ssl/certs/cnt.pem key=/etc/ssl/private/cnt.key
+  echo "cnt-cert: using the built-in certificate"
+fi
+ln -sf "$cert" /run/cnt-cert.pem
+ln -sf "$key" /run/cnt-key.pem
